@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crew</title>
+<style>
+ :root{color-scheme:light dark;--line:#8884}
+ body{font:15px/1.5 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:16px}
+ textarea,input,select,button{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px}
+ textarea,input{width:100%;box-sizing:border-box;margin:4px 0}
+ button{cursor:pointer}
+ .msg{border-left:3px solid var(--c,#888);padding:4px 12px;margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+ .planner{--c:#7c5cff}.researcher{--c:#0a9d7a}.coder{--c:#d9822b}.reviewer{--c:#d6336c}
+ #approval{border:2px solid #d9822b;border-radius:8px;padding:12px;display:none}
+ pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<h1>Crew</h1>
+<select id="bot"></select> <select id="skill"><option value="">New plan</option></select>
+<textarea id="goal" rows="3" placeholder="Find 5 remote backend internships and draft a pitch for the best one"></textarea>
+<input id="image" placeholder="Image URL (optional, e.g. a screenshot of a job post)">
+<button id="go">Run</button> <button id="routine">Repeat daily</button> <button id="teach" disabled>Save as skill</button>
+<div id="status" role="status"></div>
+<div id="feed"></div>
+<div id="approval"><b>Approve this action?</b><pre id="action"></pre><button id="yes">Approve</button> <button id="no">Reject</button></div>
+<script>
+const $ = id => document.getElementById(id);
+let runId, source;
+async function api(path, body) {
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json","X-Crew":"1"}, body:JSON.stringify(body)} : {});
+  const data = await r.json();
+  if (!r.ok) { $("status").textContent = JSON.stringify(data.detail); throw new Error(r.status); }
+  return data;
+}
+function add(agent, text) {  // textContent only: model output is never parsed as HTML
+  const d = document.createElement("div"); d.className = "msg " + agent;
+  const b = document.createElement("b"); b.textContent = agent + "\n";
+  d.append(b, text); $("feed").append(d);
+}
+async function load() {
+  for (const b of await api("/bots")) $("bot").add(new Option(b.name));
+  for (const s of await api("/skills")) $("skill").add(new Option(s.name));
+}
+$("go").onclick = async () => {
+  const {id} = await api("/runs", {bot:$("bot").value, goal:$("goal").value, image_url:$("image").value||null, skill:$("skill").value||null});
+  runId = id; $("feed").replaceChildren(); $("teach").disabled = true; source?.close();
+  source = new EventSource(`/runs/${id}/stream`);
+  source.onopen = () => $("feed").replaceChildren();
+  source.addEventListener("message", e => { const m = JSON.parse(e.data); add(m.agent, m.text); });
+  source.addEventListener("state", e => {
+    const run = JSON.parse(e.data);
+    $("status").textContent = `Run ${run.id}: ${run.status}`;
+    $("approval").style.display = run.pending ? "block" : "none";
+    if (run.pending) $("action").textContent = run.pending.tool + "\n" + (run.pending.args.code || run.pending.args.details || JSON.stringify(run.pending.args));
+    if (run.status === "done" || run.status === "failed") { source.close(); add("result", run.result); $("teach").disabled = run.status !== "done"; }
+  });
+};
+const decide = approved => { $("approval").style.display = "none"; api(`/runs/${runId}/decision`, {approved}); };
+$("yes").onclick = () => decide(true);
+$("no").onclick = () => decide(false);
+$("routine").onclick = async () => { await api("/routines", {bot:$("bot").value, goal:$("goal").value, every_minutes:1440}); $("status").textContent = "Scheduled daily (while the server runs)."; };
+$("teach").onclick = async () => { const name = prompt("Skill name (lowercase-with-dashes)"); if (!name) return; await api(`/runs/${runId}/skill`, {name}); $("skill").add(new Option(name)); };
+load();
+</script>
